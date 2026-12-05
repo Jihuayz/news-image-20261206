@@ -1,0 +1,6 @@
+kit/
+kit.tar.gz
+out/
+media-generation-*.json
+node_modules/
+.DS_Store
