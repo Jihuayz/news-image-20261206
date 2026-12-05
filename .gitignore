@@ -1,6 +1,8 @@
 kit/
+news-image-20261206-kit/
 kit.tar.gz
 out/
+out2/
 media-generation-*.json
 node_modules/
 .DS_Store
