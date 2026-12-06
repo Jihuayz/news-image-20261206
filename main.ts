@@ -26,51 +26,49 @@ const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const dest = join(outDir, 'entry.png');
 
 const bytes = readFileSync(source);
-const size = imageSize(bytes);
+const { width, height } = imageSize(bytes);
+const sha256 = createHash('sha256').update(bytes).digest('hex');
 
+// Fail loudly before writing anything, so a bad image never reaches the gate.
 if (bytes.length > MAX_BYTES) {
-  fail(`entry.png is ${bytes.length.toLocaleString('en-US')} bytes (max ${MAX_BYTES.toLocaleString('en-US')})`);
+  console.error(`entry.png is ${bytes.length} bytes, over the ${MAX_BYTES} byte limit`);
+  process.exit(1);
 }
-if (size === null) {
-  fail('entry.png is neither a PNG nor a JPEG (checked by its first bytes)');
-}
-if (size.width > MAX_WIDTH || size.height > MAX_HEIGHT) {
-  fail(`entry.png is ${size.width}x${size.height} pixels (max ${MAX_WIDTH}x${MAX_HEIGHT})`);
+if (width > MAX_WIDTH || height > MAX_HEIGHT) {
+  console.error(`entry.png is ${width}x${height}, over the ${MAX_WIDTH}x${MAX_HEIGHT} limit`);
+  process.exit(1);
 }
 
 mkdirSync(outDir, { recursive: true });
 copyFileSync(source, dest);
-const sha256 = createHash('sha256').update(bytes).digest('hex');
-console.log(
-  `wrote ${dest} (${bytes.length.toLocaleString('en-US')} bytes, ${size.width}x${size.height} ${size.kind}, sha256 ${sha256})`,
-);
+console.log(`entry.png: ${bytes.length} bytes, ${width}x${height}, sha256 ${sha256} -> ${dest}`);
 
-function fail(message: string): never {
-  console.error(`main.ts: refusing to copy entry.png: ${message}`);
-  process.exit(1);
-}
-
-/** Width, height and kind of a PNG or JPEG from its first bytes, or null. */
-function imageSize(b: Buffer): { width: number; height: number; kind: 'PNG' | 'JPEG' } | null {
-  const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (b.length >= 24 && pngMagic.every((v, i) => b[i] === v) && b.toString('ascii', 12, 16) === 'IHDR') {
-    return { width: b.readUInt32BE(16), height: b.readUInt32BE(20), kind: 'PNG' };
-  }
-  if (b.length < 3 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) return null;
-  let at = 2;
-  while (at + 9 <= b.length && b[at] === 0xff) {
-    const marker = b[at + 1]!;
-    if (marker === 0xff) {
-      at += 1;
-    } else if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
-      at += 2;
-    } else if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      return { width: b.readUInt16BE(at + 7), height: b.readUInt16BE(at + 5), kind: 'JPEG' };
-    } else if (marker === 0xd9 || marker === 0xda) {
-      return null;
-    } else {
-      at += 2 + b.readUInt16BE(at + 2);
+// Read width/height out of the image header without any dependency. PNGs
+// carry them in the IHDR chunk (big-endian uint32s at offsets 16 and 20,
+// after the 8-byte signature); JPEGs carry them in the first SOF0/SOF2
+// frame segment (height then width as big-endian uint16s, 5 bytes past the
+// marker). The entry file is named .png but its bytes are JPEG, so both
+// shapes are handled.
+function imageSize(buf) {
+  if (buf.length >= 24 && buf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') {
+    if (buf.subarray(12, 16).toString('ascii') !== 'IHDR') {
+      throw new Error('PNG file has no IHDR chunk where one was expected');
     }
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
   }
-  return null;
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) { i += 1; continue; }
+      const marker = buf[i + 1];
+      if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+      const len = buf.readUInt16BE(i + 2);
+      if (marker === 0xc0 || marker === 0xc2) {
+        return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+      }
+      i += 2 + len;
+    }
+    throw new Error('JPEG file has no SOF0/SOF2 frame');
+  }
+  throw new Error('entry image is neither a PNG nor a JPEG file');
 }
